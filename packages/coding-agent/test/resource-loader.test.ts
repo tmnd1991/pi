@@ -318,7 +318,7 @@ Project skill`,
 			expect(prompt?.filePath).toBe(projectPromptPath);
 
 			const skill = loader.getSkills().skills.find((s) => s.name === "collision-skill");
-			expect(skill?.filePath).toBe(projectSkillPath);
+			expect(skill).toMatchObject({ kind: "file", filePath: projectSkillPath });
 
 			const theme = loader.getThemes().themes.find((t) => t.name === "collision-theme");
 			expect(theme?.sourcePath).toBe(projectThemePath);
@@ -820,7 +820,7 @@ Extra content`,
 			expect(diagnostics).toEqual([]);
 			const loadedSkill = skills.find((skill) => skill.name === "file-url-skill");
 			expect(loadedSkill).toBeDefined();
-			expect(loadedSkill?.filePath).toBe(skillPath);
+			expect(loadedSkill).toMatchObject({ kind: "file", filePath: skillPath });
 			expect(loadedSkill?.sourceInfo?.source).toBe("extension:file-url");
 		});
 
@@ -974,6 +974,7 @@ Content`,
 	describe("override functions", () => {
 		it("should apply skillsOverride", async () => {
 			const injectedSkill: Skill = {
+				kind: "file",
 				name: "injected",
 				description: "Injected skill",
 				filePath: "/fake/path",

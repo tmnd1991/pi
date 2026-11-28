@@ -13,6 +13,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BeforeAgentStartEvent, ExtensionAPI, InputEvent } from "../../src/core/extensions/index.ts";
 import type { PromptTemplate } from "../../src/core/prompt-templates.ts";
+import type { McpSkill } from "../../src/core/skills.ts";
 import { createSyntheticSourceInfo } from "../../src/core/source-info.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
@@ -215,6 +216,7 @@ describe("AgentSession prompt characterization", () => {
 			getSkills: () => ({
 				skills: [
 					{
+						kind: "file" as const,
 						name: "test",
 						description: "Test skill",
 						filePath: skillPath,
@@ -247,6 +249,56 @@ describe("AgentSession prompt characterization", () => {
 
 		expect(expandedPrompt).toContain('<skill name="test" location="');
 		expect(expandedPrompt).toContain("Use the skill body.");
+		expect(expandedPrompt).toContain("explain this");
+	});
+
+	it("lists MCP skills set by an extension and expands them with the content they read", async () => {
+		const reads: string[] = [];
+		const mcpSkill: McpSkill = {
+			kind: "mcp",
+			name: "docs:test",
+			description: "MCP test skill",
+			sourceInfo: createSyntheticSourceInfo("skill://test/SKILL.md", { source: "mcp:docs" }),
+			disableModelInvocation: false,
+			server: "docs",
+			uri: "skill://test/SKILL.md",
+			root: "skill://test",
+			read: async () => {
+				reads.push("skill://test/SKILL.md");
+				return "---\nname: test\ndescription: MCP test skill\n---\nUse the MCP skill body.";
+			},
+		};
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					// Set after the session started, as the MCP extension does once a server connected.
+					pi.on("session_start", () => pi.setMcpSkills([mcpSkill]));
+				},
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+		expect(harness.session.systemPrompt).toContain("<name>docs:test</name>");
+		expect(harness.session.systemPrompt).toContain("<location>skill://test/SKILL.md</location>");
+		expect(harness.session.systemPrompt).toContain("<server>docs</server>");
+		// Reading happens only when the skill is loaded.
+		expect(reads).toEqual([]);
+
+		let expandedPrompt = "";
+		harness.setResponses([
+			(context) => {
+				const user = context.messages.find((message) => message.role === "user");
+				expandedPrompt = user ? getMessageText(user) : "";
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		await harness.session.prompt("/skill:docs:test explain this");
+
+		expect(reads).toEqual(["skill://test/SKILL.md"]);
+		expect(expandedPrompt).toContain('<skill name="docs:test" location="skill://test/SKILL.md">');
+		expect(expandedPrompt).toContain("References are relative to skill://test.");
+		expect(expandedPrompt).toContain("Use the MCP skill body.");
+		expect(expandedPrompt).not.toContain("description: MCP test skill");
 		expect(expandedPrompt).toContain("explain this");
 	});
 

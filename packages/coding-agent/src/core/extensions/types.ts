@@ -80,6 +80,7 @@ import type {
 	SessionManager,
 } from "../session-manager.ts";
 import type { Settings } from "../settings-manager.ts";
+import type { McpSkill } from "../skills.ts";
 import type { SlashCommandInfo } from "../slash-commands.ts";
 import type { SourceInfo } from "../source-info.ts";
 import type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.ts";
@@ -1957,6 +1958,12 @@ export interface ExtensionAPI {
 	getMcpServers(): RegisteredMcpServer[];
 
 	/**
+	 * Replace the MCP skills this extension provides (skills extension). They are listed next to file
+	 * skills in the system prompt and as `/skill:` commands. For extensions that connect MCP servers.
+	 */
+	setMcpSkills(skills: readonly McpSkill[]): void;
+
+	/**
 	 * Register a virtual model: a selectable catalog entry that routes each request to a physical
 	 * model. The selection (`ctx.model`, `model_change` entries) names the virtual model; assistant
 	 * messages record the physical model and thinking level the router picked.
@@ -2196,6 +2203,8 @@ export type SetActiveToolsHandler = (toolNames: string[]) => void;
 
 export type RefreshToolsHandler = () => void;
 
+export type RefreshSkillsHandler = () => void;
+
 export type SetModelHandler = (model: Model<any>) => Promise<boolean>;
 
 export type GetThinkingLevelHandler = () => ThinkingLevel;
@@ -2240,6 +2249,8 @@ export interface ExtensionRuntimeState {
 	unregisterProvider: (name: string, extensionPath?: string) => void;
 	/** Servers registered with `pi.registerMcpServer()`. */
 	mcpServers: McpServerRegistry;
+	/** Skills set with `pi.setMcpSkills()`, by extension path. */
+	mcpSkills: Map<string, readonly McpSkill[]>;
 	registerVirtualModel: (definition: VirtualModelDefinition, extensionPath?: string) => void;
 	unregisterVirtualModel: (provider: string, id: string) => void;
 }
@@ -2260,6 +2271,8 @@ export interface ExtensionActions {
 	getSettings: GetSettingsHandler;
 	setActiveTools: SetActiveToolsHandler;
 	refreshTools: RefreshToolsHandler;
+	/** Rebuilds the system prompt after the MCP skills changed. */
+	refreshSkills: RefreshSkillsHandler;
 	getCommands: GetCommandsHandler;
 	setModel: SetModelHandler;
 	getThinkingLevel: GetThinkingLevelHandler;

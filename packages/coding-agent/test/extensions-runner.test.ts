@@ -96,6 +96,7 @@ describe("ExtensionRunner", () => {
 		setModel: async () => false,
 		getThinkingLevel: () => "off",
 		setThinkingLevel: () => {},
+		refreshSkills: () => {},
 	};
 
 	const extensionContextActions: ExtensionContextActions = {

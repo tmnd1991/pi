@@ -898,13 +898,17 @@ export class DefaultResourceLoader implements ResourceLoader {
 			});
 		}
 		const resolvedSkills = this.skillsOverride ? this.skillsOverride(skillsResult) : skillsResult;
-		this.skills = resolvedSkills.skills.map((skill) => ({
-			...skill,
-			sourceInfo:
-				this.findSourceInfoForPath(skill.filePath, this.extensionSkillSourceInfos, metadataByPath) ??
-				skill.sourceInfo ??
-				this.getDefaultSourceInfoForPath(skill.filePath),
-		}));
+		this.skills = resolvedSkills.skills.map((skill) =>
+			skill.kind === "file"
+				? {
+						...skill,
+						sourceInfo:
+							this.findSourceInfoForPath(skill.filePath, this.extensionSkillSourceInfos, metadataByPath) ??
+							skill.sourceInfo ??
+							this.getDefaultSourceInfoForPath(skill.filePath),
+					}
+				: skill,
+		);
 		this.skillDiagnostics = resolvedSkills.diagnostics;
 	}
 

@@ -39,6 +39,7 @@ import type {
 	ToolDefinition,
 } from "../../core/extensions/types.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
+import type { McpSkill } from "../../core/skills.ts";
 import { sliceHead } from "../../core/tools/truncate.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
 import { CODEMODE_TOOL_NAME } from "../codemode/tool.ts";
@@ -326,7 +327,22 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			return work;
 		};
 		const listeners = new Set<() => void>();
+		/** Skill lists last passed to `pi.setMcpSkills()`, one per server, compared by identity. */
+		let offeredSkills: McpSkill[][] = [];
+		/** Offers the skills of every enabled server; a connection replaces its list when its skills change. */
+		const syncSkills = () => {
+			const lists = servers.flatMap((server) =>
+				isEnabled(server) && server.connection && server.connection.skills.length > 0
+					? [server.connection.skills]
+					: [],
+			);
+			if (lists.length === offeredSkills.length && lists.every((list, index) => list === offeredSkills[index]))
+				return;
+			offeredSkills = lists;
+			pi.setMcpSkills(lists.flat());
+		};
 		const emitChange = () => {
+			syncSkills();
 			for (const listener of listeners) listener();
 		};
 		const subscribe = (listener: () => void) => {
@@ -572,6 +588,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				log: getServerLog(runtime),
 				onTools: (connection) => {
 					if (isCurrent()) registerTools(connection);
+				},
+				onSkills: () => {
+					if (isCurrent()) syncSkills();
 				},
 				onChange: (connection) => {
 					if (isCurrent()) onConnectionChange(connection);
@@ -1174,6 +1193,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		// Every prompt lists the servers in the `mcp_servers` section as they are when it starts. Pi
 		// appends the section to the conversation when it changed, for example after a server connected.
 		pi.on("before_agent_start", async (event, ctx) => {
+			// A stale skills listing is refreshed in the background; this prompt uses the current one.
+			const now = Date.now();
+			for (const connection of connections()) {
+				const stale = connection.skillsExpireAt !== undefined && connection.skillsExpireAt <= now;
+				if (stale && connection.state === "connected") void connection.refreshSkills();
+			}
 			await waitForDirectServers(ctx);
 			const { sections } = event.systemPromptOptions;
 			const section = renderServersSection(servers);

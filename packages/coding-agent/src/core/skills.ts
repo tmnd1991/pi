@@ -5,6 +5,7 @@ import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { parseFrontmatter } from "../utils/frontmatter.ts";
 import { isPathWithin, resolvePath } from "../utils/paths.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
+import { READ_MCP_RESOURCE_TOOL } from "./mcp-servers.ts";
 import { createSyntheticSourceInfo, getResourcePathKey, type SourceInfo } from "./source-info.ts";
 
 /** Max name length per spec */
@@ -71,17 +72,45 @@ export interface SkillFrontmatter {
 	[key: string]: unknown;
 }
 
-export interface Skill {
+interface SkillBase {
 	name: string;
 	description: string;
-	filePath: string;
-	baseDir: string;
 	sourceInfo: SourceInfo;
 	disableModelInvocation: boolean;
 }
 
+/** A skill loaded from a `SKILL.md` (or `.md`) file on disk. */
+export interface FileSkill extends SkillBase {
+	kind: "file";
+	filePath: string;
+	baseDir: string;
+}
+
+/**
+ * A skill an MCP server serves through the skills extension. Its files are resources of `server`,
+ * fetched on demand and verified by the MCP extension.
+ */
+export interface McpSkill extends SkillBase {
+	kind: "mcp";
+	/** Name of the MCP server that serves the skill. */
+	server: string;
+	/** URI of the skill's `SKILL.md`. */
+	uri: string;
+	/** URI of the skill's directory, against which its relative references resolve. */
+	root: string;
+	/** Reads and verifies `SKILL.md`, returning its text. */
+	read(signal?: AbortSignal): Promise<string>;
+}
+
+export type Skill = FileSkill | McpSkill;
+
+/** Where a skill's `SKILL.md` lives: a file path or a resource URI. */
+export function skillLocation(skill: Skill): string {
+	return skill.kind === "file" ? skill.filePath : skill.uri;
+}
+
 export interface LoadSkillsResult {
-	skills: Skill[];
+	skills: FileSkill[];
 	diagnostics: ResourceDiagnostic[];
 }
 
@@ -177,7 +206,7 @@ function loadSkillsFromDirInternal(
 	ignoreMatcher?: IgnoreMatcher,
 	rootDir?: string,
 ): LoadSkillsResult {
-	const skills: Skill[] = [];
+	const skills: FileSkill[] = [];
 	const diagnostics: ResourceDiagnostic[] = [];
 
 	if (!existsSync(dir)) {
@@ -277,7 +306,7 @@ function loadSkillsFromDirInternal(
 function loadSkillFromFile(
 	filePath: string,
 	source: string,
-): { skill: Skill | null; diagnostics: ResourceDiagnostic[] } {
+): { skill: FileSkill | null; diagnostics: ResourceDiagnostic[] } {
 	const diagnostics: ResourceDiagnostic[] = [];
 	const isDeclaredSkill = basename(filePath) === "SKILL.md";
 
@@ -333,6 +362,7 @@ function loadSkillFromFile(
 
 	return {
 		skill: {
+			kind: "file",
 			name,
 			description,
 			filePath,
@@ -370,6 +400,11 @@ export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "b
 				? "Use bash to load a skill's file when the task matches its description."
 				: "Load a skill's file when the task matches its description.",
 		"Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
+		...(visibleSkills.some((skill) => skill.kind === "mcp")
+			? [
+					`Skills with a <server> are served by that MCP server: load their files with ${READ_MCP_RESOURCE_TOOL} (server, uri), resolving relative paths against the directory of the SKILL.md URI.`,
+				]
+			: []),
 		"",
 		"<available_skills>",
 	];
@@ -378,7 +413,8 @@ export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "b
 		lines.push("  <skill>");
 		lines.push(`    <name>${escapeXml(skill.name)}</name>`);
 		lines.push(`    <description>${escapeXml(skill.description)}</description>`);
-		lines.push(`    <location>${escapeXml(skill.filePath)}</location>`);
+		lines.push(`    <location>${escapeXml(skillLocation(skill))}</location>`);
+		if (skill.kind === "mcp") lines.push(`    <server>${escapeXml(skill.server)}</server>`);
 		lines.push("  </skill>");
 	}
 
@@ -418,7 +454,7 @@ export function loadSkills(options: LoadSkillsOptions): LoadSkillsResult {
 	const resolvedCwd = resolvePath(options.cwd);
 	const resolvedAgentDir = resolvePath(agentDir ?? getAgentDir());
 
-	const skillMap = new Map<string, Skill>();
+	const skillMap = new Map<string, FileSkill>();
 	const realPathSet = new Set<string>();
 	const allDiagnostics: ResourceDiagnostic[] = [];
 	const collisionDiagnostics: ResourceDiagnostic[] = [];

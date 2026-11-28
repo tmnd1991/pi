@@ -69,7 +69,7 @@ describe("issue #2781 skill collision precedence: user skills should override pa
 		const { skills } = loader.getSkills();
 		const webFetch = skills.find((s) => s.name === "web-fetch");
 		expect(webFetch).toBeDefined();
-		expect(webFetch!.filePath).toBe(userSkillPath);
+		expect(webFetch).toMatchObject({ kind: "file", filePath: userSkillPath });
 		expect(webFetch!.description).toBe("User web-fetch override");
 	});
 
@@ -84,7 +84,7 @@ describe("issue #2781 skill collision precedence: user skills should override pa
 		const { skills } = loader.getSkills();
 		const webFetch = skills.find((s) => s.name === "web-fetch");
 		expect(webFetch).toBeDefined();
-		expect(webFetch!.filePath).toBe(projectSkillPath);
+		expect(webFetch).toMatchObject({ kind: "file", filePath: projectSkillPath });
 		expect(webFetch!.description).toBe("Project web-fetch override");
 	});
 
@@ -100,7 +100,7 @@ describe("issue #2781 skill collision precedence: user skills should override pa
 		const { skills } = loader.getSkills();
 		const webFetch = skills.find((s) => s.name === "web-fetch");
 		expect(webFetch).toBeDefined();
-		expect(webFetch!.filePath).toBe(projectSkillPath);
+		expect(webFetch).toMatchObject({ kind: "file", filePath: projectSkillPath });
 		expect(webFetch!.description).toBe("Project web-fetch override");
 	});
 

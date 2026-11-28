@@ -18,6 +18,7 @@ import type { KeybindingsConfig } from "../keybindings.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import type { SessionManager } from "../session-manager.ts";
+import type { McpSkill } from "../skills.ts";
 import {
 	type BuildSystemPromptOptions,
 	buildSystemPrompt,
@@ -442,6 +443,7 @@ export class ExtensionRunner {
 		this.runtime.getSettings = actions.getSettings;
 		this.runtime.setActiveTools = actions.setActiveTools;
 		this.runtime.refreshTools = actions.refreshTools;
+		this.runtime.refreshSkills = actions.refreshSkills;
 		this.runtime.getCommands = actions.getCommands;
 		this.runtime.setModel = actions.setModel;
 		this.runtime.getThinkingLevel = actions.getThinkingLevel;
@@ -755,6 +757,11 @@ export class ExtensionRunner {
 		for (const listener of this.errorListeners) {
 			listener(error);
 		}
+	}
+
+	/** Every skill extensions set with `pi.setMcpSkills()`. */
+	getMcpSkills(): McpSkill[] {
+		return [...this.runtime.mcpSkills.values()].flat();
 	}
 
 	/**

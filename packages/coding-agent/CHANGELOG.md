@@ -2,7 +2,14 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `Skill` is now a tagged union: file skills are `FileSkill` (`kind: "file"`, with `filePath` and `baseDir`), and skills from MCP servers are `McpSkill` (`kind: "mcp"`). Skills built in code, for example in `skillsOverride`, need `kind: "file"`. `skillLocation(skill)` returns the path or URI of either kind.
+
 ### Added
+
+- Added skills from MCP servers (the `io.modelcontextprotocol/skills` extension). They appear in the system prompt and as `/skill:<server>:<name>` commands. Files are fetched only when read, and each read is checked against the skill's listed digests. See [Use skills from servers](docs/mcp.md#use-skills-from-servers)
+- Added `pi.setMcpSkills()` for extensions that connect MCP servers, and the `skills_changed` session event
 
 - Added MCP `2026-07-28`, the stateless revision. Pi still starts every connection with `initialize`, so existing servers work as before. Servers that reject `initialize` are spoken to with `2026-07-28`; a stdio server that exits after rejecting it is started once more. `"protocol": "2026-07-28"` in `mcp.json` uses it with servers that speak both revisions. See [Protocol versions](docs/mcp.md#protocol-versions). Based on [#12479](https://github.com/earendil-works/pi/pull/12479) by [@dmmulroy](https://github.com/dmmulroy) ([#10416](https://github.com/earendil-works/pi/issues/10416))
 

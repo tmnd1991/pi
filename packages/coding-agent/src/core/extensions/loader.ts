@@ -18,6 +18,7 @@ import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
 import { type McpServerConfig, McpServerRegistry, validateMcpServerConfig } from "../mcp-servers.ts";
 import { readPiManifest } from "../pi-manifest.ts";
+import type { McpSkill } from "../skills.ts";
 import { createSyntheticSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
@@ -186,6 +187,8 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		setActiveTools: notInitialized,
 		// registerTool() is valid during extension load; refresh is only needed post-bind.
 		refreshTools: () => {},
+		// Skills set during extension load are read when the session builds its first prompt.
+		refreshSkills: () => {},
 		getCommands: notInitialized,
 		setModel: () => Promise.reject(new Error("Extension runtime not initialized")),
 		getThinkingLevel: notInitialized,
@@ -194,6 +197,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		pendingProviderRegistrations: [],
 		pendingNativeProviderRegistrations: [],
 		mcpServers: new McpServerRegistry(),
+		mcpSkills: new Map(),
 		pendingVirtualModelRegistrations: [],
 		createContext: notInitialized,
 		assertActive,
@@ -509,6 +513,15 @@ function createExtensionAPI(
 		getMcpServers() {
 			assertActive();
 			return runtime.mcpServers.list();
+		},
+
+		setMcpSkills(skills: readonly McpSkill[]) {
+			assertActive();
+			applyRuntimeChange(() => {
+				if (skills.length > 0) runtime.mcpSkills.set(extension.path, skills);
+				else if (!runtime.mcpSkills.delete(extension.path)) return;
+				runtime.refreshSkills();
+			});
 		},
 
 		registerVirtualModel<TState>(model: ExtensionVirtualModel<TState>) {

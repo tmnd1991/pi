@@ -260,6 +260,14 @@ Resources for MCP Apps, identified by `ui://` URIs or `text/html;profile=mcp-app
 
 Reading and listing resources is retried once after a transient HTTP error (408, 429, or 5xx). Tool calls are not retried because the server may already have performed them.
 
+## Use skills from servers
+
+Servers that support the [skills extension](https://modelcontextprotocol.io/extensions/skills/overview) (`io.modelcontextprotocol/skills`) serve [skills](skills.md) as resources. Pi lists them when the server connects and adds them to the system prompt next to file skills. Each one is named `<server>:<name>`, for example `/skill:docs:code-review`. Two skills of one server that share a name are named by their path instead (`docs:acme/billing/refunds`). An MCP skill never replaces a file skill or another server's skill.
+
+Pi fetches nothing but the listing at connect. `SKILL.md` is read when the model or `/skill:` loads the skill. Supporting files are read when the model reads them with `read_mcp_resource`. Every read of a skill's file is checked against the skill's listing: the file must be listed, and its size and SHA-256 digest must match. The frontmatter of `SKILL.md` must also match the listing. When a check fails, Pi fetches the skill's current entry once (`skills/get`) and retries. If the check fails again, the read fails and nothing is shown to the model. Skills whose files the server marks `"dynamic"` have no digests. They are loaded unverified, and reads are limited to their directory.
+
+The listing is refreshed in the background once the server's `ttlMs` has passed. Skills from MCP servers do not grant `allowed-tools`.
+
 ## Permissions
 
 Every MCP call passes through Pi's tool pipeline. Extension `tool_call` and `tool_result` handlers, including permission gates, therefore apply to MCP tools. Calls made from codemode scripts carry the codemode call ID as `parentToolCallId`.

@@ -22,11 +22,13 @@ import {
 	type McpProtocolMode,
 	type McpRequestOptions,
 	McpSessionExpiredError,
+	type Skill as McpSkillEntry,
 	type Tool as McpTool,
 	type McpTransport,
 	type ReadResourceResult,
 	type Resource,
 	type ResourceTemplate,
+	SKILLS_EXTENSION,
 	STATELESS_PROTOCOL_VERSION,
 	StdioTransport,
 	StreamableHttpTransport,
@@ -39,11 +41,13 @@ import {
 } from "@earendil-works/pi-mcp/oauth";
 import { VERSION } from "../../config.ts";
 import { resolveConfigValueOrThrow, resolveHeadersOrThrow } from "../../core/resolve-config-value.ts";
+import type { McpSkill } from "../../core/skills.ts";
 import { sliceTail } from "../../core/tools/truncate.ts";
 import type { McpServerEntry } from "./config.ts";
 import type { McpServerLog } from "./log.ts";
 import { createMcpAuthProvider, type McpOAuthCredentialStore } from "./oauth.ts";
 import type { McpResourceServer } from "./resources.ts";
+import { findSkill, toMcpSkills, unlistedReason, verificationFailure, verifiedText } from "./skills.ts";
 import type { McpToolCaller } from "./tools.ts";
 
 export { McpSignInCancelledError } from "@earendil-works/pi-mcp/oauth";
@@ -140,6 +144,10 @@ function listTemplates(client: McpClient, options: McpRequestOptions = {}): Prom
 	return withoutTemplates(() => client.listResourceTemplates(options), []);
 }
 
+type SkillFileRead =
+	| { kind: "verified"; result: ReadResourceResult }
+	| { kind: "failed"; skill: McpSkillEntry; reason: string };
+
 /** One configured server. Reconnects lazily when a call finds the connection gone. */
 export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	readonly entry: McpServerEntry;
@@ -153,6 +161,12 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	hasResources = false;
 	/** Server instructions from `initialize`, describing its tools as a group. */
 	instructions: string | undefined;
+	/** Entries from `skills/list` (skills extension); empty when the server serves no skills. */
+	skillEntries: McpSkillEntry[] = [];
+	/** The entries as pi skills, rebuilt when the entries change. */
+	skills: McpSkill[] = [];
+	/** When the skills listing goes stale (`ttlMs`); undefined when it does not expire. */
+	skillsExpireAt: number | undefined;
 	/** Last OAuth challenge from the server; sign-in uses its resource metadata URL and scope. */
 	challenge: OAuthChallenge | undefined;
 	private client: McpClient | undefined;
@@ -165,6 +179,8 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	private readonly createTransport: McpTransportFactory;
 	private readonly authProvider: McpAuthProvider | undefined;
 	private readonly onTools: (connection: McpServerConnection) => void;
+	private readonly onSkills: (connection: McpServerConnection) => void;
+	private refreshingSkills: Promise<void> | undefined;
 	private readonly onChange: ((connection: McpServerConnection) => void) | undefined;
 	private readonly log: McpServerLog | undefined;
 
@@ -176,6 +192,8 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		/** The current token of a pi provider, for servers with `auth.provider`. */
 		providerToken?: (provider: string) => Promise<string | undefined>;
 		onTools: (connection: McpServerConnection) => void;
+		/** Called when `skills` change. */
+		onSkills: (connection: McpServerConnection) => void;
 		/** Called when `state`, `error`, or `tools` change. */
 		onChange?: (connection: McpServerConnection) => void;
 		/** Receives the server's log messages (`notifications/message`). */
@@ -185,6 +203,7 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		this.cwd = options.cwd;
 		this.createTransport = options.createTransport;
 		this.onTools = options.onTools;
+		this.onSkills = options.onSkills;
 		this.onChange = options.onChange;
 		this.log = options.log;
 		const url = this.oauthUrl;
@@ -252,8 +271,82 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		return this.withClient((client) => client.callTool(name, args, options));
 	}
 
+	/** Reads a resource. A file of one of the server's skills is verified against the skill's entry. */
 	readResource(uri: string, options: McpRequestOptions): Promise<ReadResourceResult> {
+		return findSkill(this.skillEntries, uri) ? this.readSkillFile(uri, options) : this.readUnverified(uri, options);
+	}
+
+	private readUnverified(uri: string, options: McpRequestOptions): Promise<ReadResourceResult> {
 		return this.withClient((client) => client.readResource(uri, options), true);
+	}
+
+	/**
+	 * Reads a skill file and verifies it. A mismatch may mean the entry is stale, so the entry is
+	 * fetched again with `skills/get` and the read retried once; unverified content is never returned.
+	 */
+	private async readSkillFile(uri: string, options: McpRequestOptions): Promise<ReadResourceResult> {
+		const first = await this.tryReadSkillFile(uri, options);
+		if (first.kind === "verified") return first.result;
+		await this.refreshSkill(first.skill, options);
+		const retry = await this.tryReadSkillFile(uri, options);
+		if (retry.kind === "verified") return retry.result;
+		throw new Error(`MCP skill file ${uri} from server "${this.entry.name}" failed verification: ${retry.reason}`);
+	}
+
+	/** One read of a skill file against the skill's current entry. Unlisted files are not requested. */
+	private async tryReadSkillFile(uri: string, options: McpRequestOptions): Promise<SkillFileRead> {
+		const skill = findSkill(this.skillEntries, uri);
+		if (!skill) throw new Error(`MCP server "${this.entry.name}" no longer serves a skill containing ${uri}`);
+		const unlisted = unlistedReason(skill, uri);
+		if (unlisted) return { kind: "failed", skill, reason: unlisted };
+		const result = await this.readUnverified(uri, options);
+		const reason = verificationFailure(skill, uri, result);
+		return reason ? { kind: "failed", skill, reason } : { kind: "verified", result };
+	}
+
+	/** Replaces one skill's entry with the server's current one, or drops it when the server no longer has it. */
+	private async refreshSkill(skill: McpSkillEntry, options: McpRequestOptions): Promise<void> {
+		let current: McpSkillEntry | undefined;
+		try {
+			current = (await this.withClient((client) => client.getSkill(skill.uri, options), true)).skill;
+		} catch (error) {
+			if (!(error instanceof McpError && error.code === JSON_RPC_ERROR_CODES.invalidParams)) throw error;
+		}
+		const entries = this.skillEntries.flatMap((entry) =>
+			entry.uri !== skill.uri ? [entry] : current ? [current] : [],
+		);
+		this.setSkills(entries, this.skillsExpireAt);
+	}
+
+	/** Lists the skills again, for example after the listing went stale. Concurrent calls share one listing. */
+	refreshSkills(): Promise<void> {
+		this.refreshingSkills ??= this.withClient((client) => this.listSkills(client), true)
+			.then(({ entries, expireAt }) => this.setSkills(entries, expireAt))
+			.catch((error) => {
+				this.error = `Failed to refresh skills: ${errorMessage(error)}`;
+				this.changed();
+			})
+			.finally(() => {
+				this.refreshingSkills = undefined;
+			});
+		return this.refreshingSkills;
+	}
+
+	private async listSkills(client: McpClient): Promise<{ entries: McpSkillEntry[]; expireAt: number | undefined }> {
+		if (client.serverCapabilities?.extensions?.[SKILLS_EXTENSION] === undefined) {
+			return { entries: [], expireAt: undefined };
+		}
+		const { skills, ttlMs } = await client.listSkills({ timeoutMs: this.timeoutMs });
+		return { entries: skills, expireAt: ttlMs === undefined ? undefined : Date.now() + ttlMs };
+	}
+
+	private setSkills(entries: McpSkillEntry[], expireAt: number | undefined): void {
+		this.skillEntries = entries;
+		this.skillsExpireAt = expireAt;
+		this.skills = toMcpSkills(this.entry.name, entries, async (entry, signal) =>
+			verifiedText(await this.readSkillFile(entry.uri, { signal, timeoutMs: this.timeoutMs })),
+		);
+		this.onSkills(this);
 	}
 
 	resourcesPage(cursor: string | undefined, options: McpRequestOptions): Promise<ListResourcesResult> {
@@ -407,6 +500,13 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 			client.onClose(() => this.handleClientClose(client, stdio));
 			// Servers without the tools capability (prompts or resources only) do not answer tools/list.
 			const tools = client.serverCapabilities?.tools ? await client.listTools() : [];
+			// Only the listing: skill files are fetched when a skill is loaded, never at connect. A
+			// failed listing leaves the tools usable.
+			let skillsError: string | undefined;
+			const skills = await this.listSkills(client).catch((error) => {
+				skillsError = `Failed to list skills: ${errorMessage(error)}`;
+				return { entries: [], expireAt: undefined };
+			});
 			if (this.closed) throw new Error("shut down while connecting");
 			if (client.connectionState !== "connected") throw new Error("connection closed during setup");
 			this.client = client;
@@ -414,8 +514,9 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 			this.hasResources = client.serverCapabilities?.resources !== undefined;
 			this.instructions = client.instructions?.trim() || undefined;
 			this.state = "connected";
-			this.error = undefined;
+			this.error = skillsError;
 			this.onTools(this);
+			this.setSkills(skills.entries, skills.expireAt);
 			this.changed();
 			return client;
 		} catch (error) {

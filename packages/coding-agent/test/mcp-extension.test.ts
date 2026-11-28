@@ -511,6 +511,7 @@ describe("MCP connections", () => {
 			credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
 			log,
 			onTools: () => {},
+			onSkills: () => {},
 		});
 		return { connection, opened: () => opened };
 	}
@@ -561,6 +562,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 				createTransport: createDefaultTransport,
 				credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
 				onTools: () => {},
+				onSkills: () => {},
 			});
 			try {
 				const result = await connection.callTool("cwd", {}, {});
@@ -841,6 +843,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
 			providerToken: async (provider) => (provider === "radius" ? "tok" : undefined),
 			onTools: () => {},
+			onSkills: () => {},
 		});
 		try {
 			expect(connection.oauthUrl).toBeUndefined();

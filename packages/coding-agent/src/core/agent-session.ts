@@ -138,6 +138,7 @@ import {
 	DEFAULT_TOOL_NAMES,
 	type SettingsManager,
 } from "./settings-manager.ts";
+import { type Skill, skillLocation } from "./skills.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { BUILTIN_PATH_PREFIX, createSyntheticSourceInfo, isSyntheticPath, type SourceInfo } from "./source-info.ts";
 import {
@@ -224,6 +225,8 @@ export type AgentSessionEvent =
 	| { type: "entry_appended"; entry: SessionEntry }
 	| { type: "session_info_changed"; name: string | undefined }
 	| { type: "thinking_level_changed"; level: ThinkingLevel }
+	/** The MCP skills changed (an extension called `pi.setMcpSkills()`). */
+	| { type: "skills_changed" }
 	| {
 			type: "compaction_end";
 			reason: "manual" | "threshold" | "overflow";
@@ -1766,6 +1769,11 @@ export class AgentSession {
 		this._scopedModels = scopedModels;
 	}
 
+	/** File skills, then the MCP skills extensions set with `pi.setMcpSkills()`. */
+	get skills(): Skill[] {
+		return [...this._resourceLoader.getSkills().skills, ...this._extensionRunner.getMcpSkills()];
+	}
+
 	/** File-based prompt templates */
 	get promptTemplates(): ReadonlyArray<PromptTemplate> {
 		return this._resourceLoader.getPrompts().prompts;
@@ -1807,7 +1815,7 @@ export class AgentSession {
 		const loaderSystemPrompt = this._resourceLoader.getSystemPrompt();
 		const loaderAppendSystemPrompt = this._resourceLoader.getAppendSystemPrompt();
 		const appendSystemPrompt = loaderAppendSystemPrompt.length > 0 ? loaderAppendSystemPrompt.join("\n\n") : "";
-		const loadedSkills = this._resourceLoader.getSkills().skills;
+		const loadedSkills = this.skills;
 		const loadedContextFiles = this._resourceLoader.getAgentsFiles().agentsFiles;
 
 		this._baseSystemPromptOptions = normalizeBuildSystemPromptOptions({
@@ -2234,7 +2242,7 @@ export class AgentSession {
 		// Expand skill commands (/skill:name args) and prompt templates (/template args)
 		let expandedText = currentText;
 		if (expandPromptTemplates) {
-			expandedText = this._expandSkillCommand(expandedText);
+			expandedText = await this._expandSkillCommand(expandedText);
 			expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 		}
 
@@ -2311,25 +2319,27 @@ export class AgentSession {
 	 * Returns the expanded text, or the original text if not a skill command or skill not found.
 	 * Emits errors via extension runner if file read fails.
 	 */
-	private _expandSkillCommand(text: string): string {
+	private async _expandSkillCommand(text: string): Promise<string> {
 		if (!text.startsWith("/skill:")) return text;
 
 		const spaceIndex = text.indexOf(" ");
 		const skillName = spaceIndex === -1 ? text.slice(7) : text.slice(7, spaceIndex);
 		const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1).trim();
 
-		const skill = this.resourceLoader.getSkills().skills.find((s) => s.name === skillName);
+		const skill = this.skills.find((s) => s.name === skillName);
 		if (!skill) return text; // Unknown skill, pass through
 
+		const location = skillLocation(skill);
 		try {
-			const content = readFileSync(skill.filePath, "utf-8");
+			const content = skill.kind === "file" ? readFileSync(skill.filePath, "utf-8") : await skill.read();
 			const body = stripFrontmatter(content).trim();
-			const skillBlock = `<skill name="${skill.name}" location="${skill.filePath}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
+			const base = skill.kind === "file" ? skill.baseDir : skill.root;
+			const skillBlock = `<skill name="${skill.name}" location="${location}">\nReferences are relative to ${base}.\n\n${body}\n</skill>`;
 			return args ? `${skillBlock}\n\n${args}` : skillBlock;
 		} catch (err) {
 			// Emit error like extension commands do
 			this._extensionRunner.emitError({
-				extensionPath: skill.filePath,
+				extensionPath: location,
 				event: "skill_expansion",
 				error: err instanceof Error ? err.message : String(err),
 			});
@@ -2355,7 +2365,7 @@ export class AgentSession {
 		);
 		if (!processedInput) return "handled";
 
-		let expandedText = this._expandSkillCommand(processedInput.text);
+		let expandedText = await this._expandSkillCommand(processedInput.text);
 		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
 		if (behavior === "steer") {
@@ -3544,7 +3554,7 @@ export class AgentSession {
 				sourceInfo: template.sourceInfo,
 			}));
 
-			const skills: SlashCommandInfo[] = this._resourceLoader.getSkills().skills.map((skill) => ({
+			const skills: SlashCommandInfo[] = this.skills.map((skill) => ({
 				name: `skill:${skill.name}`,
 				description: skill.description,
 				source: "skill",
@@ -3595,6 +3605,10 @@ export class AgentSession {
 				getSettings: () => this.settingsManager.getSettings(),
 				setActiveTools: (toolNames) => this.setActiveToolsByName(toolNames),
 				refreshTools: () => this._refreshToolRegistry(),
+				refreshSkills: () => {
+					this._rebuildSystemPrompt(this.getActiveToolNames());
+					this._emit({ type: "skills_changed" });
+				},
 				getCommands,
 				setModel: async (model) => {
 					if (!this._modelRuntime.hasConfiguredAuth(model.provider)) return false;

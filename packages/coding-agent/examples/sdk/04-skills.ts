@@ -16,6 +16,7 @@ import {
 
 // Or define custom skills inline
 const customSkill: Skill = {
+	kind: "file",
 	name: "my-skill",
 	description: "Custom project instructions",
 	filePath: "/virtual/SKILL.md",

@@ -2120,6 +2120,10 @@ Register a selectable catalog entry that routes each request to a physical model
 
 Register an MCP server for the current session. See [MCP Servers](#mcp-servers).
 
+### pi.setMcpSkills(skills)
+
+Replace the skills this extension offers from MCP servers ([skills extension](mcp.md#use-skills-from-servers)). Each one is an `McpSkill` (`kind: "mcp"`) whose `read(signal)` returns the verified `SKILL.md` text. They are listed next to file skills in the system prompt and as `/skill:` commands; the session emits `skills_changed`. For extensions that connect MCP servers; the built-in MCP extension calls it as servers connect.
+
 ### pi.registerToolRenderer(resolver)
 
 Choose how calls to any tool are drawn, including tools that are not registered yet, such as MCP tools in a resumed session before their server connected. The resolver receives the tool name and `next()`, which returns what the remaining resolvers (in extension load order), then the registered tool, would use, so `next() ?? mine` only fills in.

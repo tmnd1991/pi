@@ -327,13 +327,16 @@ export {
 } from "./core/settings-manager.ts";
 // Skills
 export {
+	type FileSkill,
 	formatSkillsForPrompt,
 	type LoadSkillsFromDirOptions,
 	type LoadSkillsResult,
 	loadSkills,
 	loadSkillsFromDir,
+	type McpSkill,
 	type Skill,
 	type SkillFrontmatter,
+	skillLocation,
 } from "./core/skills.ts";
 export { createSyntheticSourceInfo } from "./core/source-info.ts";
 export { type EditDiffResult, generateDiffString, generateUnifiedPatch } from "./core/tools/edit-diff.ts";

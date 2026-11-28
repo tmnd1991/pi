@@ -49,6 +49,8 @@ export interface ServerCapabilities {
 	resources?: { subscribe?: boolean; listChanged?: boolean };
 	tools?: { listChanged?: boolean };
 	completions?: Record<string, unknown>;
+	/** Extensions the server supports, keyed by extension identifier (see {@link SKILLS_EXTENSION}). */
+	extensions?: Record<string, unknown>;
 }
 
 export interface InitializeParams {
@@ -157,4 +159,38 @@ export interface ListResourceTemplatesResult {
 export interface ReadResourceResult {
 	contents: (TextResourceContents | BlobResourceContents)[];
 	_meta?: Record<string, unknown>;
+}
+
+/** Identifier of the skills extension: servers serve Agent Skills through `skills/list` and `skills/get`. */
+export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
+
+/** A file of a skill, with the digest (`sha256:<hex>`) and byte length of its raw content. */
+export interface SkillResource {
+	uri: string;
+	digest: string;
+	size: number;
+}
+
+/**
+ * One skill from `skills/list` or `skills/get`. `resources` lists every file of the skill, `SKILL.md`
+ * included, or is `"dynamic"` when the server cannot publish stable digests.
+ */
+export interface Skill {
+	/** URI of the skill's `SKILL.md`. */
+	uri: string;
+	/** The `SKILL.md` frontmatter, verbatim. */
+	frontmatter: { name: string; description: string; [key: string]: unknown };
+	resources: SkillResource[] | "dynamic";
+	_meta?: Record<string, unknown>;
+}
+
+export interface ListSkillsResult {
+	skills: Skill[];
+	/** Shortest freshness hint of the pages, in milliseconds; undefined when no page gave one. */
+	ttlMs?: number;
+}
+
+export interface GetSkillResult {
+	skill: Skill;
+	ttlMs?: number;
 }

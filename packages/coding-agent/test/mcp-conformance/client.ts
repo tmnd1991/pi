@@ -154,6 +154,7 @@ async function run(serverUrl: string, scenario: string): Promise<void> {
 		createTransport: createDefaultTransport,
 		credentials,
 		onTools: () => {},
+		onSkills: () => {},
 	});
 
 	let signIns = 0;

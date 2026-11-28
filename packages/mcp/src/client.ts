@@ -28,12 +28,14 @@ import {
 } from "./protocol/stateless.ts";
 import {
 	type ClientCapabilities,
+	type GetSkillResult,
 	type Implementation,
 	type InitializeResult,
 	type InputRequest,
 	LATEST_PROTOCOL_VERSION,
 	type ListResourcesResult,
 	type ListResourceTemplatesResult,
+	type ListSkillsResult,
 	type LoggingLevel,
 	type McpProtocolMode,
 	type ProgressNotification,
@@ -42,6 +44,8 @@ import {
 	type ResourceTemplate,
 	type Root,
 	type ServerCapabilities,
+	SKILLS_EXTENSION,
+	type Skill,
 	STATELESS_PROTOCOL_VERSION,
 	SUPPORTED_PROTOCOL_VERSIONS,
 	type SupportedProtocolVersion,
@@ -131,7 +135,7 @@ function validateListPage(
 	key: string,
 	value: unknown,
 	isItem: (item: Record<string, unknown>) => boolean,
-): { items: Record<string, unknown>[]; nextCursor?: string } {
+): ListPage {
 	const items = isObject(value) ? value[key] : undefined;
 	if (!isObject(value) || !Array.isArray(items)) throw invalid(`Invalid MCP ${method} result`);
 	for (const item of items) {
@@ -140,7 +144,39 @@ function validateListPage(
 	// Some servers end pagination with `null` or `""` instead of omitting the cursor.
 	const nextCursor = value.nextCursor === null || value.nextCursor === "" ? undefined : value.nextCursor;
 	if (nextCursor !== undefined && typeof nextCursor !== "string") throw invalid(`Invalid MCP ${method} cursor`);
-	return { items, ...(nextCursor === undefined ? {} : { nextCursor }) };
+	// `ttlMs` is required from 2026-07-28 on; earlier servers omit it.
+	const ttlMs = typeof value.ttlMs === "number" && value.ttlMs >= 0 ? value.ttlMs : undefined;
+	return { items, ...(nextCursor === undefined ? {} : { nextCursor }), ...(ttlMs === undefined ? {} : { ttlMs }) };
+}
+
+interface ListPage {
+	items: Record<string, unknown>[];
+	nextCursor?: string;
+	ttlMs?: number;
+}
+
+/** Any object; `listSkills` checks each entry itself, so one invalid skill does not fail the listing. */
+const isAnyItem = () => true;
+
+/** Why a skill entry is invalid, or undefined when it is valid. */
+function invalidSkillReason(item: Record<string, unknown>): string | undefined {
+	if (typeof item.uri !== "string") return "missing uri";
+	const { frontmatter, resources } = item;
+	if (!isObject(frontmatter) || typeof frontmatter.name !== "string" || typeof frontmatter.description !== "string") {
+		return "frontmatter needs a name and a description";
+	}
+	if (!item.uri.endsWith(`/${frontmatter.name}/SKILL.md`)) return "uri must end with /<name>/SKILL.md";
+	if (resources === "dynamic") return undefined;
+	if (!Array.isArray(resources)) return 'resources must be an array or "dynamic"';
+	const valid = resources.every(
+		(resource) =>
+			isObject(resource) &&
+			typeof resource.uri === "string" &&
+			typeof resource.digest === "string" &&
+			typeof resource.size === "number",
+	);
+	if (!valid) return "invalid resource entry";
+	return resources.some((resource) => resource.uri === item.uri) ? undefined : "resources must list SKILL.md";
 }
 
 const isTool = (tool: Record<string, unknown>) => typeof tool.name === "string" && isObject(tool.inputSchema);
@@ -438,7 +474,7 @@ export class McpClient {
 	 * `x-mcp-header` annotations are invalid are left out and reported through `onError`.
 	 */
 	async listTools(options: McpRequestOptions = {}): Promise<Tool[]> {
-		const tools = (await this.listAll("tools/list", "tools", isTool, options)) as unknown as Tool[];
+		const tools = (await this.listAll("tools/list", "tools", isTool, options)).items as unknown as Tool[];
 		if (!this.stateless) return tools;
 		const kept: Tool[] = [];
 		const headers = new Map<string, ToolHeaderBinding[]>();
@@ -457,7 +493,7 @@ export class McpClient {
 
 	/** Every resource, following `nextCursor` through all pages. */
 	async listResources(options: McpRequestOptions = {}): Promise<Resource[]> {
-		return (await this.listAll("resources/list", "resources", isResource, options)).map(toResource);
+		return (await this.listAll("resources/list", "resources", isResource, options)).items.map(toResource);
 	}
 
 	/** One page of resources, starting at `cursor`. */
@@ -474,7 +510,7 @@ export class McpClient {
 			isResourceTemplate,
 			options,
 		);
-		return templates.map(toResourceTemplate);
+		return templates.items.map(toResourceTemplate);
 	}
 
 	/** One page of resource templates, starting at `cursor`. */
@@ -492,6 +528,40 @@ export class McpClient {
 		return { resourceTemplates: page.items.map(toResourceTemplate), ...pageCursor(page) };
 	}
 
+	/**
+	 * Every skill (skills extension), following `nextCursor` through all pages. Invalid entries are left
+	 * out and reported through `onError`. Requires the server to declare {@link SKILLS_EXTENSION}.
+	 */
+	async listSkills(options: McpRequestOptions = {}): Promise<ListSkillsResult> {
+		this.requireSkills();
+		const { items, ttlMs } = await this.listAll("skills/list", "skills", isAnyItem, options);
+		const skills: Skill[] = [];
+		for (const item of items) {
+			const reason = invalidSkillReason(item);
+			if (reason === undefined) skills.push(item as unknown as Skill);
+			else this.emitError(new Error(`Excluded MCP skill ${String(item.uri)}: ${reason}`));
+		}
+		return { skills, ...(ttlMs === undefined ? {} : { ttlMs }) };
+	}
+
+	/** The current entry of the skill whose `SKILL.md` is at `uri` (skills extension). */
+	async getSkill(uri: string, options: McpRequestOptions = {}): Promise<GetSkillResult> {
+		this.requireSkills();
+		const value = await this.request("skills/get", { uri }, options);
+		const skill = isObject(value) ? value.skill : undefined;
+		if (!isObject(skill)) throw invalid("Invalid MCP skills/get result");
+		const reason = invalidSkillReason(skill);
+		if (reason !== undefined) throw invalid(`Invalid MCP skills/get result: ${reason}`);
+		const ttlMs = isObject(value) && typeof value.ttlMs === "number" && value.ttlMs >= 0 ? value.ttlMs : undefined;
+		return { skill: skill as unknown as Skill, ...(ttlMs === undefined ? {} : { ttlMs }) };
+	}
+
+	private requireSkills(): void {
+		if (this.serverCapabilities?.extensions?.[SKILLS_EXTENSION] === undefined) {
+			throw new Error(`MCP server does not declare the ${SKILLS_EXTENSION} extension`);
+		}
+	}
+
 	async readResource(uri: string, options: McpRequestOptions = {}): Promise<ReadResourceResult> {
 		return validateReadResourceResult(await this.request("resources/read", { uri }, options));
 	}
@@ -502,7 +572,7 @@ export class McpClient {
 		isItem: (item: Record<string, unknown>) => boolean,
 		cursor: string | undefined,
 		options: McpRequestOptions,
-	): Promise<{ items: Record<string, unknown>[]; nextCursor?: string }> {
+	): Promise<ListPage> {
 		return validateListPage(
 			method,
 			key,
@@ -517,14 +587,17 @@ export class McpClient {
 		key: string,
 		isItem: (item: Record<string, unknown>) => boolean,
 		options: McpRequestOptions,
-	): Promise<Record<string, unknown>[]> {
+	): Promise<{ items: Record<string, unknown>[]; ttlMs?: number }> {
 		const items: Record<string, unknown>[] = [];
 		const cursors = new Set<string>();
 		let cursor: string | undefined;
+		// The listing is as fresh as its stalest page.
+		let ttlMs: number | undefined;
 		for (let pageNumber = 0; pageNumber < MAX_LIST_PAGES; pageNumber++) {
 			const page = await this.listPage(method, key, isItem, cursor, options);
 			items.push(...page.items);
-			if (page.nextCursor === undefined) return items;
+			if (page.ttlMs !== undefined) ttlMs = ttlMs === undefined ? page.ttlMs : Math.min(ttlMs, page.ttlMs);
+			if (page.nextCursor === undefined) return { items, ...(ttlMs === undefined ? {} : { ttlMs }) };
 			if (cursors.has(page.nextCursor))
 				throw new Error(`MCP ${method} returned duplicate cursor: ${page.nextCursor}`);
 			cursors.add(page.nextCursor);

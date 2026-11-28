@@ -8,6 +8,7 @@ import {
 	McpError,
 	McpTimeoutError,
 	type McpTransport,
+	SKILLS_EXTENSION,
 } from "../src/index.ts";
 import { createInMemoryTransportPair, type InMemoryTransport } from "../src/testing/index.ts";
 
@@ -157,6 +158,60 @@ describe("McpClient", () => {
 		await expect(client.readResource("file:///a")).rejects.toThrow("Invalid contents in MCP resources/read result");
 		server.setHandler("resources/list", () => ({ resources: [{ name: "no uri" }] }));
 		await expect(client.listResources()).rejects.toThrow("Invalid entry in MCP resources/list result");
+		await client.close();
+	});
+
+	it("lists and gets skills when the server declares the skills extension", async () => {
+		const { clientTransport, server } = await createServer();
+		server.setHandler("initialize", () => ({
+			protocolVersion: LATEST_PROTOCOL_VERSION,
+			capabilities: { resources: {}, extensions: { [SKILLS_EXTENSION]: {} } },
+			serverInfo: { name: "test-server", version: "1.0.0" },
+		}));
+		const review = {
+			uri: "skill://code-review/SKILL.md",
+			frontmatter: { name: "code-review", description: "Review code." },
+			resources: [{ uri: "skill://code-review/SKILL.md", digest: "sha256:00", size: 1 }],
+		};
+		const daily = {
+			uri: "skill://reports/daily/SKILL.md",
+			frontmatter: { name: "daily", description: "Daily report." },
+			resources: "dynamic",
+		};
+		server.setHandler("skills/list", (request) =>
+			(request.params as { cursor?: string } | undefined)?.cursor === undefined
+				? { resultType: "complete", skills: [review], nextCursor: "2", ttlMs: 60_000, cacheScope: "public" }
+				: {
+						resultType: "complete",
+						// Invalid entries: the name does not match the path, and resources are missing.
+						skills: [daily, { ...daily, uri: "skill://other/SKILL.md" }, { ...review, resources: undefined }],
+						ttlMs: 30_000,
+						cacheScope: "public",
+					},
+		);
+		server.setHandler("skills/get", (request) => {
+			if ((request.params as { uri: string }).uri !== review.uri) throw new McpError(-32602, "Unknown skill");
+			return { resultType: "complete", skill: review, ttlMs: 1_000, cacheScope: "public" };
+		});
+		const client = new McpClient({ name: "test-client", version: "2.0.0" });
+		const errors: string[] = [];
+		client.onError((error) => errors.push(error.message));
+		await client.connect(clientTransport);
+
+		expect(await client.listSkills()).toEqual({ skills: [review, daily], ttlMs: 30_000 });
+		expect(errors).toEqual([
+			"Excluded MCP skill skill://other/SKILL.md: uri must end with /<name>/SKILL.md",
+			'Excluded MCP skill skill://code-review/SKILL.md: resources must be an array or "dynamic"',
+		]);
+		expect(await client.getSkill(review.uri)).toEqual({ skill: review, ttlMs: 1_000 });
+		await expect(client.getSkill("skill://missing/SKILL.md")).rejects.toThrow("Unknown skill");
+		await client.close();
+	});
+
+	it("refuses skills requests to servers without the skills extension", async () => {
+		const { client } = await connect();
+		await expect(client.listSkills()).rejects.toThrow(`does not declare the ${SKILLS_EXTENSION} extension`);
+		await expect(client.getSkill("skill://a/SKILL.md")).rejects.toThrow(SKILLS_EXTENSION);
 		await client.close();
 	});
 

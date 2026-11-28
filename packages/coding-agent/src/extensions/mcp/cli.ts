@@ -140,6 +140,7 @@ function createConnection(
 		providerToken,
 		log: new McpServerLog(join(options.agentDir, "mcp.log")),
 		onTools: () => {},
+		onSkills: () => {},
 	});
 }
 

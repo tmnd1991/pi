@@ -4,6 +4,7 @@ import { createSyntheticSourceInfo } from "../src/core/source-info.ts";
 import { buildSystemPrompt } from "../src/core/system-prompt.ts";
 
 const testSkill: Skill = {
+	kind: "file",
 	name: "test-skill",
 	description: "A test skill.",
 	filePath: "/skills/test-skill/SKILL.md",

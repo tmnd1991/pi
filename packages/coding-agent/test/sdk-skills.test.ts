@@ -6,6 +6,7 @@ import { createExtensionRuntime } from "../src/core/extensions/loader.ts";
 import type { ResourceLoader } from "../src/core/resource-loader.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
+import type { Skill } from "../src/core/skills.ts";
 import { createSyntheticSourceInfo } from "../src/core/source-info.ts";
 
 describe("createAgentSession skills option", () => {
@@ -77,7 +78,8 @@ This is a test skill.
 	});
 
 	it("should use provided skills when resource loader supplies them", async () => {
-		const customSkill = {
+		const customSkill: Skill = {
+			kind: "file",
 			name: "custom-skill",
 			description: "A custom skill",
 			filePath: "/fake/path/SKILL.md",

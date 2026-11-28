@@ -124,6 +124,7 @@ import {
 	type UsageEntry,
 } from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
+import { skillLocation } from "../../core/skills.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
@@ -931,9 +932,9 @@ export class InteractiveMode {
 		this.skillCommands.clear();
 		const skillCommandList: SlashCommand[] = [];
 		if (this.settingsManager.getEnableSkillCommands()) {
-			for (const skill of this.session.resourceLoader.getSkills().skills) {
+			for (const skill of this.session.skills) {
 				const commandName = `skill:${skill.name}`;
-				this.skillCommands.set(commandName, skill.filePath);
+				this.skillCommands.set(commandName, skillLocation(skill));
 				skillCommandList.push({
 					name: commandName,
 					description: this.prefixAutocompleteDescription(skill.description, skill.sourceInfo),
@@ -2024,7 +2025,7 @@ export class InteractiveMode {
 		}
 		for (const skill of skillsResult.skills) {
 			if (skill.sourceInfo) {
-				sourceInfos.set(skill.filePath, skill.sourceInfo);
+				sourceInfos.set(skillLocation(skill), skill.sourceInfo);
 			}
 		}
 		for (const prompt of promptsResult.prompts) {
@@ -2060,7 +2061,7 @@ export class InteractiveMode {
 			const skills = skillsResult.skills;
 			if (skills.length > 0) {
 				const groups = this.buildScopeGroups(
-					skills.map((skill) => ({ path: skill.filePath, sourceInfo: skill.sourceInfo })),
+					skills.map((skill) => ({ path: skillLocation(skill), sourceInfo: skill.sourceInfo })),
 				);
 				const skillList = () =>
 					this.formatScopeGroups(groups, {
@@ -3713,6 +3714,10 @@ export class InteractiveMode {
 			case "thinking_level_changed":
 				this.footer.invalidate();
 				this.updateEditorBorderColor();
+				break;
+
+			case "skills_changed":
+				this.setupAutocompleteProvider();
 				break;
 
 			case "message_start":
